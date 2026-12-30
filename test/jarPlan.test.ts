@@ -437,4 +437,99 @@ describe("computeInjectedJars", () => {
     expect(r.jars).not.toContain(path.join(root, "out/j/testables.jar"));
     expect(r.jars).toContain(path.join(root, "out/j/core-oj.jar"));
   });
+
+  it("falls back to the out_sys mirror when the recorded out jar is absent", async () => {
+    const root = await makeRoot(
+      {
+        app: { path: ["frameworks/base/core/java"], jars: ["out/j/a.jar"], dependencies: ["lib"] },
+        lib: { path: ["p"], jars: ["out/j/b.jar"] },
+        "core-oj": { path: ["libcore"], jars: ["out/j/core-oj.jar"] },
+        "core-libart": { path: ["libcore"], jars: ["out/j/core-libart.jar"] },
+      },
+      ["out/j/b.jar", "out/j/core-oj.jar", "out/j/core-libart.jar"]
+    );
+    // MTK split-output style: the recorded out/... jar actually landed in out_sys
+    await fs.mkdir(path.join(root, "out_sys", "j"), { recursive: true });
+    await fs.writeFile(path.join(root, "out_sys", "j", "a.jar"), "");
+    const logs: string[] = [];
+    const r = await computeInjectedJars(root, ["frameworks/base/core/java"], FULL, (m) => logs.push(m));
+    expect(r.mode).toBe("closure");
+    expect(r.jars).toContain(path.join(root, "out_sys/j/a.jar"));
+    expect(r.jars).toContain(path.join(root, "out/j/b.jar"));
+    expect(r.starved).toBe(0);
+  });
+
+  it("prefers the recorded out path when out and out_sys both hold the jar", async () => {
+    const root = await makeRoot(
+      { app: { path: ["frameworks/base/core/java"], jars: ["out/j/a.jar"] } },
+      ["out/j/a.jar"]
+    );
+    await fs.mkdir(path.join(root, "out_sys", "j"), { recursive: true });
+    await fs.writeFile(path.join(root, "out_sys", "j", "a.jar"), "");
+    const r = await computeInjectedJars(root, ["frameworks/base/core/java"], FULL, NOOP);
+    expect(r.jars).toEqual([path.join(root, "out/j/a.jar")]);
+  });
+
+  it("checks aosp-nav.jarOutDir before the built-in candidates", async () => {
+    const root = await makeRoot(
+      { app: { path: ["frameworks/base/core/java"], jars: ["out/j/a.jar"] } },
+      ["out/j/a.jar"]
+    );
+    await fs.mkdir(path.join(root, "out_cust", "j"), { recursive: true });
+    await fs.writeFile(path.join(root, "out_cust", "j", "a.jar"), "");
+    const r = await computeInjectedJars(root, ["frameworks/base/core/java"], FULL, NOOP, {
+      jarOutDir: "out_cust",
+    });
+    expect(r.jars).toEqual([path.join(root, "out_cust/j/a.jar")]);
+  });
+
+  it("accepts an absolute jarOutDir outside the tree", async () => {
+    const root = await makeRoot(
+      { app: { path: ["frameworks/base/core/java"], jars: ["out/j/a.jar"] } },
+      []
+    );
+    const cust = await fs.mkdtemp(path.join(os.tmpdir(), "aosp-nav-custout-"));
+    tmps.push(cust);
+    await fs.mkdir(path.join(cust, "j"), { recursive: true });
+    await fs.writeFile(path.join(cust, "j", "a.jar"), "");
+    const r = await computeInjectedJars(root, ["frameworks/base/core/java"], FULL, NOOP, {
+      jarOutDir: cust,
+    });
+    expect(r.jars).toEqual([path.join(cust, "j/a.jar")]);
+  });
+
+  it("rescues the variant fallback from the out_sys mirror", async () => {
+    const root = await makeRoot(
+      {
+        app: { path: ["frameworks/base/core/java"], jars: ["out/j/a.jar"] },
+        "core-oj": {
+          path: ["libcore"],
+          jars: ["out/soong/.intermediates/libcore/core-oj/turbine-combined/core-oj.jar"],
+        },
+      },
+      ["out/j/a.jar", "out_sys/soong/.intermediates/libcore/core-oj/android_common/javac/core-oj.jar"]
+    );
+    const logs: string[] = [];
+    const r = await computeInjectedJars(root, ["frameworks/base/core/java"], FULL, (m) => logs.push(m));
+    expect(r.jars).toContain(
+      path.join(root, "out_sys/soong/.intermediates/libcore/core-oj/android_common/javac/core-oj.jar")
+    );
+    expect(r.rescued).toBe(1);
+    expect(logs.some((l) => l.includes("recovered through variant fallback"))).toBe(true);
+  });
+
+  it("recomputes when jarOutDir changes between runs (cache key)", async () => {
+    const root = await makeRoot(
+      { app: { path: ["frameworks/base/core/java"], jars: ["out/j/a.jar"] } },
+      ["out/j/a.jar"]
+    );
+    await fs.mkdir(path.join(root, "out_cust", "j"), { recursive: true });
+    await fs.writeFile(path.join(root, "out_cust", "j", "a.jar"), "");
+    const first = await computeInjectedJars(root, ["frameworks/base/core/java"], FULL, NOOP);
+    expect(first.jars).toEqual([path.join(root, "out/j/a.jar")]);
+    const second = await computeInjectedJars(root, ["frameworks/base/core/java"], FULL, NOOP, {
+      jarOutDir: "out_cust",
+    });
+    expect(second.jars).toEqual([path.join(root, "out_cust/j/a.jar")]);
+  });
 });

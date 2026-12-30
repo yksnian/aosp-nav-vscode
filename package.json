@@ -3,7 +3,7 @@
   "displayName": "Android Source Navigation",
   "description": "go-to-definition and completion across all android java modules",
   "publisher": "yksnian",
-  "version": "0.2.6",
+  "version": "0.2.7",
   "license": "MIT",
   "repository": { "type": "git", "url": "https://github.com/yksnian/aosp-nav-vscode" },
   "icon": "icon.png",
@@ -61,6 +61,11 @@
           "enum": ["global", "workspace"],
           "default": "workspace",
           "description": "Where java.project.referencedLibraries and the Gradle/Maven importer switches are written. workspace (default): .vscode/settings.json inside the repo, no impact on other Java projects; global: user settings, shared across windows but absolute jar paths pollute non-AOSP Java projects. A switch you set back to true yourself is always left alone"
+        },
+        "aosp-nav.jarOutDir": {
+          "type": "string",
+          "default": "",
+          "description": "Build-output dir to check for soong-built jars before the defaults, for split-output trees (e.g. MTK builds part of the jars into out_sys). Absolute path, or relative to the AOSP root. Per jar: this dir (when the jar exists there) first, then the recorded out/... path, then the out_sys mirror. Empty (default) = the built-in out -> out_sys fallback"
         },
         "aosp-nav.kotlin.enabled": {
           "type": "boolean",

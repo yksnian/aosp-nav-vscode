@@ -84,30 +84,69 @@ const closureCache = new Map<string, ClosureCacheEntry>();
  *  beats the merged combined jar beats the header-only turbine jar */
 const JAR_KINDS = ["javac", "combined", "turbine-combined"];
 
+/** Split-output trees (MTK) build parts of soong's output into a sibling
+ *  OUT_DIR (out_sys) while the build index still records every jar under
+ *  "out/...". Every disk check resolves an index path through, in order: the
+ *  configured jarOutDir (aosp-nav.jarOutDir, absolute or root-relative --
+ *  first hit wins) -> the recorded out/... path -> the out_sys mirror. Paths
+ *  outside "out/" (prebuilt .aars) are checked as recorded. */
+function jarCandidates(root: string, rel: string, jarOutDir: string | undefined): string[] {
+  if (!rel.startsWith("out/")) return [path.join(root, rel)];
+  const tail = rel.slice("out/".length);
+  const cands: string[] = [];
+  const d = jarOutDir?.trim();
+  if (d) cands.push(path.isAbsolute(d) ? path.join(d, tail) : path.join(root, d, tail));
+  cands.push(path.join(root, rel));
+  cands.push(path.join(root, "out_sys", tail));
+  return cands;
+}
+
 /** Variant fallback: scan a module's intermediates dir for a built jar.
  *  Used when every jar the build index registers for the module is missing on
  *  disk (typically the index names a turbine-combined header jar while the
  *  tree built the javac/combined variant). Variant dirs are sorted ascending
  *  and the last one wins, so apex variants (android_common_apexNN) beat plain
  *  ones; within a variant, full javac output beats combined beats turbine.
- *  Returns an AOSP-relative path or null. */
-async function rescueBuiltJar(root: string, name: string, dir: string): Promise<string | null> {
-  const base = `out/soong/.intermediates/${dir}/${name}`;
-  let variants: string[];
-  try {
-    variants = await fs.readdir(path.join(root, base));
-  } catch {
-    return null;
+ *  Candidate bases follow the same order as the disk check (jarOutDir -> out
+ *  -> out_sys), the first base holding a jar wins. Returns an AOSP-relative
+ *  path or null (a jarOutDir outside the tree cannot be referenced
+ *  relatively and is skipped -- the closure accepts tree-relative paths
+ *  only). */
+async function rescueBuiltJar(
+  root: string,
+  name: string,
+  dir: string,
+  jarOutDir: string | undefined
+): Promise<string | null> {
+  const tail = `soong/.intermediates/${dir}/${name}`;
+  const bases: { abs: string; rel: string | null }[] = [];
+  const d = jarOutDir?.trim();
+  if (d) {
+    bases.push({
+      abs: path.isAbsolute(d) ? path.join(d, tail) : path.join(root, d, tail),
+      rel: path.isAbsolute(d) ? null : `${d}/${tail}`,
+    });
   }
-  // numeric-aware: lexicographic would pick apex2 over apex10 when descending
-  variants.sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
-  for (const variant of variants.reverse()) {
-    for (const kind of JAR_KINDS) {
-      const rel = `${base}/${variant}/${kind}/${name}.jar`;
-      try {
-        if ((await fs.stat(path.join(root, rel))).isFile()) return rel;
-      } catch {
-        // try the next kind / variant
+  bases.push({ abs: path.join(root, "out", tail), rel: `out/${tail}` });
+  bases.push({ abs: path.join(root, "out_sys", tail), rel: `out_sys/${tail}` });
+  for (const base of bases) {
+    if (base.rel === null) continue;
+    let variants: string[];
+    try {
+      variants = await fs.readdir(base.abs);
+    } catch {
+      continue;
+    }
+    // numeric-aware: lexicographic would pick apex2 over apex10 when descending
+    variants.sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+    for (const variant of variants.reverse()) {
+      for (const kind of JAR_KINDS) {
+        const rel = `${base.rel}/${variant}/${kind}/${name}.jar`;
+        try {
+          if ((await fs.stat(path.join(root, rel))).isFile()) return rel;
+        } catch {
+          // try the next kind / variant
+        }
       }
     }
   }
@@ -160,6 +199,10 @@ export interface JarPlanOptions {
   /** java.import.exclusions of the active window, same entries the source-path
    *  channel scopes */
   importExclusions?: readonly string[];
+  /** user override for the build-output dir jars are looked up in
+   *  (aosp-nav.jarOutDir; absolute or AOSP-root-relative, e.g. "out_sys").
+   *  Checked before the built-in recorded-out -> out_sys mirror order */
+  jarOutDir?: string;
 }
 
 /** API-surface stubs that duplicate android.* while declaring
@@ -224,6 +267,7 @@ export async function computeInjectedJars(
   log: (m: string) => void,
   opts: JarPlanOptions = {}
 ): Promise<JarPlanResult> {
+  const jarOutDir = opts.jarOutDir?.trim() || undefined;
   let seeds = [...new Set(selectedModuleDirs.map((s) => s.trim()).filter(Boolean))];
   /** modules auto-selected for this window folder (null: explicit selection) */
   let auto: number | null = null;
@@ -273,25 +317,34 @@ export async function computeInjectedJars(
     );
   }
 
-  // disk check with a memo: the same jar is listed by many modules
-  const disk = new Map<string, boolean>();
-  const exists = async (rel: string): Promise<boolean> => {
+  // disk check with a memo: the same jar is listed by many modules; the memo
+  // keeps the resolved absolute path (null: missing) so the final mapping can
+  // point at the candidate the jar was actually found in (out / out_sys /
+  // the configured jarOutDir)
+  const disk = new Map<string, string | null>();
+  const resolveJar = async (rel: string): Promise<string | null> => {
     const hit = disk.get(rel);
     if (hit !== undefined) return hit;
-    let ok = false;
-    try {
-      ok = (await fs.stat(path.join(root, rel))).isFile();
-    } catch {
-      ok = false;
+    let abs: string | null = null;
+    for (const cand of jarCandidates(root, rel, jarOutDir)) {
+      try {
+        if ((await fs.stat(cand)).isFile()) {
+          abs = cand;
+          break;
+        }
+      } catch {
+        // try the next candidate
+      }
     }
-    disk.set(rel, ok);
-    return ok;
+    disk.set(rel, abs);
+    return abs;
   };
+  const exists = async (rel: string): Promise<boolean> => (await resolveJar(rel)) !== null;
 
   // same module set + same index/build ⇒ same closure: reuse it (the jars are
   // still stat'ed, so a rebuild that removed them falls through to a recompute)
   const testSel = isTestSelection(seeds, opts.folder);
-  const cacheKey = [root, seeds.slice().sort().join("\u0000"), depsM, ninjaM, testSel].join("\u0001");
+  const cacheKey = [root, seeds.slice().sort().join("\u0000"), depsM, ninjaM, testSel, jarOutDir ?? ""].join("\u0001");
   const cached = closureCache.get(cacheKey);
   if (cached) {
     let allPresent = true;
@@ -304,7 +357,7 @@ export async function computeInjectedJars(
     if (allPresent) {
       log(`[aosp-nav] jarPlan: closure cache hit for the same module set (${cached.relJars.length} jars, index/build unchanged)`);
       return {
-        jars: cached.relJars.map((rel) => path.join(root, rel)),
+        jars: cached.relJars.map((rel) => disk.get(rel) ?? path.join(root, rel)),
         mode: "closure",
         unmapped: cached.unmapped,
         starved: cached.starved,
@@ -332,7 +385,7 @@ export async function computeInjectedJars(
       : COMMON_MODULES,
     exists,
     // variant fallback for every module whose index variant is not on disk
-    rescue: (name, e) => rescueBuiltJar(root, name, e.path),
+    rescue: (name, e) => rescueBuiltJar(root, name, e.path, jarOutDir),
   });
 
   if (r.unknownSeeds.length > 0) {
@@ -362,7 +415,7 @@ export async function computeInjectedJars(
   for (const name of r.commonStarved) {
     const dir = index.byName.get(name)?.path;
     if (!dir) continue;
-    const rel = await rescueBuiltJar(root, name, dir);
+    const rel = await rescueBuiltJar(root, name, dir, jarOutDir);
     if (rel) {
       log(`[aosp-nav] jarPlan: index variant of common module ${name} is not on disk — using ${rel}`);
       commonRescued.push(rel);
@@ -401,7 +454,7 @@ export async function computeInjectedJars(
     closureCache.delete(closureCache.keys().next().value!);
   }
   return {
-    jars: ordered.map((rel) => path.join(root, rel)),
+    jars: ordered.map((rel) => disk.get(rel) ?? path.join(root, rel)),
     mode: "closure",
     unmapped: r.unmapped,
     starved: r.starved,

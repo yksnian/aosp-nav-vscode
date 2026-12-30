@@ -75,6 +75,7 @@ workspace 打开 AOSP 根或任意子仓库 (如 frameworks/base) 均可; 检测
 | `aosp-nav.excludePaths`  | `[]`       | 相对于 `.intermediates/` 的 jar 路径子串关键词 (与 `excludeGlobs` 同基准), 如 `"external/cronet"` |
 | `aosp-nav.excludeGlobs`  | `[]`       | 匹配 `.intermediates/` 之后相对路径的正则。用 `^` 锚定可精确到顶层目录, 如 `"^packages/apps/"` |
 | `aosp-nav.excludeMerge`  | `"append"` | `append` = 用户列表追加到默认值后; `replace` = 丢弃默认值    |
+| `aosp-nav.jarOutDir` | `""` | jar 查找的额外构建输出目录 (分体输出树用, 如 MTK 把部分 jar 编到 `out_sys`)。绝对路径或相对 AOSP 根。查找顺序: 该目录 (jar 存在时优先) -> 索引记录的 `out/...` 路径 -> `out_sys` 镜像; 留空 (默认) = 内置的 out -> out_sys 回退 |
 | `aosp-nav.settingsScope` | `"workspace"` | `referencedLibraries` 与 Gradle/Maven 导入器开关的写入位置: `workspace` (仓库内 `.vscode/settings.json`, 不影响其他 Java 工程) 或 `global` (用户 settings, 多窗口共享, 但绝对路径 jar 会污染非 AOSP 的 Java 工程)。0.1.2 起写入不再需要确认; 切换 scope 时插件会自动清掉自己先前写在另一层的旧列表。你自己改回 `true` 的开关插件不会再动 |
 | `aosp-nav.kotlin.enabled` | `false` | 实验性: 将同一份 jar 列表经 Kotlin 语言服务器 (ktlsp) 的 classpath 脚本注入 (见 [Kotlin 支持](#kotlin-支持实验性)) |
 | `aosp-nav.kotlin.klsExcludes` | `[]` | 追加 ktlsp 源路径扫描排除项 (`.kls/exclusions.txt` 分段 glob, 任意深度), 叠加在内置 `out`/`.repo`/`prebuilts`/`toolchain`/`external`/`device`/`vendor`/`kernel` 之上。避免使用 `frameworks`/`packages` 内部也存在的目录名 (如 `packages`、`tools`、`test`、`log`、`system`): 匹配不分层级 |

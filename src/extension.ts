@@ -380,12 +380,19 @@ export function activate(ctx: vscode.ExtensionContext): void {
         });
       const jInsp = vscode.workspace.getConfiguration("java").inspect<string[]>("import.exclusions");
       const importExclusions = jInsp?.workspaceValue ?? jInsp?.globalValue ?? jInsp?.defaultValue ?? [];
+      const navCfg = vscode.workspace.getConfiguration("aosp-nav");
       const plan = await computeInjectedJars(
         root,
-        vscode.workspace.getConfiguration("aosp-nav").get<string[]>("java.sourceRootModules") ?? [],
+        navCfg.get<string[]>("java.sourceRootModules") ?? [],
         jars,
         (m) => channel.appendLine(m),
-        { folder: windowFolder, importExclusions }
+        {
+          folder: windowFolder,
+          importExclusions,
+          // user override for split-output trees (e.g. MTK out_sys); empty by
+          // default -- jarPlan then falls back out -> out_sys on its own
+          jarOutDir: navCfg.get<string>("jarOutDir")?.trim() || undefined,
+        }
       );
       jars = plan.jars;
       s.jars = jars;
